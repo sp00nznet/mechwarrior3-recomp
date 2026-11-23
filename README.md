@@ -9,6 +9,9 @@ following its shared house style (layout, CLI, conformance harness). Generated
 source is **not** distributed: you bring your own disc and the pipeline
 rebuilds everything locally.
 
+The first MechWarrior (Dynamix / Activision, 1989, DOS) is recompiled in
+[mechwarrior1-recomp](https://github.com/sp00nznet/mechwarrior1-recomp).
+
 ## Status: **v0.2.0-dev, early bring-up. The whole game lifts and builds; it has not been run yet.**
 
 | Stage | State |
