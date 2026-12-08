@@ -29,6 +29,7 @@ endif()
 
 add_executable(mw3
   src/runtime/host.c
+  src/runtime/sound.c
   ${PCRECOMP}/runtime/native32/native32.c
   ${PCRECOMP}/runtime/recomp32/image_loader.c
   ${PCRECOMP}/runtime/recomp32/recomp_trace.c

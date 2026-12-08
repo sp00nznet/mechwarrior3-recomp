@@ -6,11 +6,25 @@
 # lifts it to C, builds the 32-bit host and leaves a shortcut. Each step is
 # skipped when its output already exists (-Force redoes them). Everything it
 # does goes to setup.log.
-param([switch]$Force, [string]$Disc = "")
+#
+#   -GameDir <the disc's drive, a folder holding MW3.iso/.mdf, the image itself,
+#             or an installed copy>   skip the question (-Game, -Disc work too)
+#   -Yes      answer yes to every install question
+#
+# The toolkit is ..\pcrecomp (..\tools if that is where it is; PCRECOMP
+# overrides both). Under recomp-launcher (RECOMP_LAUNCHER=1) it never waits
+# for Enter, and exit code 0 means the shortcut is there.
+param([switch]$Force, [switch]$Yes, [Alias('Game', 'Disc')][string]$GameDir = "")
+$Disc = $GameDir
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-$Toolkit = if ($env:PCRECOMP) { $env:PCRECOMP } else { Join-Path (Split-Path -Parent $Root) 'tools' }
+$Toolkit = $env:PCRECOMP
+if (-not $Toolkit) {
+  $Toolkit = Join-Path (Split-Path -Parent $Root) 'pcrecomp'
+  $old = Join-Path (Split-Path -Parent $Root) 'tools'
+  if (-not (Test-Path $Toolkit) -and (Test-Path (Join-Path $old 'runtime\native32'))) { $Toolkit = $old }
+}
 $T = Join-Path $Toolkit 'tools'
 $Log = Join-Path $Root 'setup.log'
 Set-Location $Root
@@ -19,12 +33,14 @@ Log "==== setup $(Get-Date -Format s)"
 
 function Say($t, $c = 'Gray') { Write-Host $t -ForegroundColor $c; Log $t }
 function Step($n, $t) { Write-Host ""; Say "[$n/6] $t" 'Cyan' }
+function Pause-End { if (-not $Yes -and $env:RECOMP_LAUNCHER -ne '1') { Read-Host "Press Enter to close" | Out-Null } }
 function Fail($t) {
   Say "" ; Say "Setup stopped: $t" 'Red'
   Say "The details are in $Log. Fix that and run Setup.cmd again; finished steps are skipped." 'Yellow'
-  Read-Host "Press Enter to close" | Out-Null; exit 1
+  Pause-End; exit 1
 }
-function Ask($q) { $a = Read-Host "$q [Y/n]"; return -not ($a -match '^[nN]') }   # Enter = yes
+trap { Fail "$_" }
+function Ask($q) { if ($Yes) { Say "$q yes"; return $true }; $a = Read-Host "$q [Y/n]"; return -not ($a -match '^[nN]') }   # Enter = yes
 function Refresh-Path {
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 }
@@ -44,7 +60,7 @@ function Run($what, [string[]]$cmd) {
   if ($code -ne 0) { Fail "$what failed (exit code $code)." }
 }
 
-Clear-Host
+if ($env:RECOMP_LAUNCHER -ne '1') { Clear-Host }
 Say "MechWarrior 3 - static recompilation setup" 'White'
 Say "You need your MechWarrior 3 CD (in a drive, or as an ISO/MDF image) and about 3 GB free."
 Say "The function catalog, the lift and the build take 20 to 40 minutes, once."
@@ -90,27 +106,39 @@ if (-not (Test-Path (Join-Path $T 'lift\lift32.py'))) {
   if (-not (Ask "  Download it now (git, about 20 MB)?")) { Fail "pcrecomp is required at $Toolkit." }
   Run "Cloning pcrecomp" @('git', 'clone', '--depth', '1', 'https://github.com/sp00nznet/pcrecomp', $Toolkit)
 }
-if (-not (Test-Path (Join-Path $Toolkit 'runtime\native32\native32.c'))) {
-  Fail "your pcrecomp at $Toolkit predates runtime\native32. Update it: git -C `"$Toolkit`" pull"
+# The toolkit pieces this game needs, each found by a line it adds.
+$need = @(@('native32', 'runtime\native32\native32.c', 'native32_modules_bind'),
+          @('the shared presenter', 'runtime\present\present_win.c', 'present_attach'),
+          @('Direct3D 6 in a window (gpu3d d3d6)', 'runtime\gpu3d\d3d6.h', 'int windowed;'))
+$missing = @($need | Where-Object {
+  $f = Join-Path $Toolkit $_[1]
+  -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] })
+if ($missing) {
+  Fail "your pcrecomp at $Toolkit is missing $($missing -join ', '). Update it to main (git -C `"$Toolkit`" checkout main; git -C `"$Toolkit`" pull), or point PCRECOMP at a checkout that has it."
 }
 Say "  pcrecomp: $Toolkit"
 
-# The compiler. build.cmd finds Visual Studio itself; this only checks that it
-# is there, with CMake and Ninja. Visual Studio is several GB with an installer
-# of its own, so this says what to install rather than installing it.
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vs = if (Test-Path $vswhere) { (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) } else { $null }
-if (-not $vs) { Fail "Visual Studio 2022 (or its Build Tools) with 'Desktop development with C++' is needed. Install it, then run Setup.cmd again." }
-Say "  Visual Studio: $vs"
-# $tool, not $t: PowerShell names are case-insensitive, and $T is the toolkit path.
-foreach ($tool in @(@('cmake', 'Kitware.CMake', '30 MB'), @('ninja', 'Ninja-build.Ninja', '1 MB'))) {
-  if (Get-Command $tool[0] -ErrorAction SilentlyContinue) { continue }
-  Say "  $($tool[0]) is not installed."
-  if (-not (Ask "  Install $($tool[0]) now (winget, about $($tool[2]))?")) { Fail "$($tool[0]) is required." }
-  Exec @('winget', 'install', '-e', '--id', $tool[1], '--accept-package-agreements', '--accept-source-agreements') | Out-Null
-  Refresh-Path
-  if (-not (Get-Command $tool[0] -ErrorAction SilentlyContinue)) { Fail "$($tool[0]) installed, but Windows has not picked it up yet: close this window and run Setup.cmd again." }
+# Visual Studio 2022 or its Build Tools, with the C++ x86 compiler; CMake and
+# Ninja ship inside that workload, so build.cmd needs nothing else.
+function Find-VS {
+  foreach ($p in @("${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
+                   "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe")) {
+    if (Test-Path $p) {
+      $vs = & $p -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+      if ($vs) { return $vs }
+    }
+  }
+  return $null
 }
+if (-not (Find-VS)) {
+  Say "  Visual Studio 2022 with the C++ tools is not installed. The recompiled game is C, and this is the compiler."
+  if (-not (Ask "  Install the Visual Studio 2022 Build Tools with the C++ workload now (winget, about 3 GB)?")) { Fail "a C compiler (Visual Studio 2022 C++) is required." }
+  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Fail "winget is missing. Install Visual Studio 2022 Build Tools with 'Desktop development with C++' yourself." }
+  Exec @('winget', 'install', '-e', '--id', 'Microsoft.VisualStudio.2022.BuildTools', '--accept-package-agreements', '--accept-source-agreements',
+         '--override', '--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended') | Out-Null
+  if (-not (Find-VS)) { Fail "the Build Tools did not install. Install Visual Studio 2022 with 'Desktop development with C++' yourself." }
+}
+Say "  C compiler: $(Find-VS)"
 $env:PCRECOMP = $Toolkit
 
 # ---------------------------------------------------------------- the game
@@ -125,6 +153,14 @@ if ((Test-Path 'game\Mech3.exe') -and -not $Force) {
              Where-Object { Test-Path (Join-Path $_ 'data1.hdr') } | Select-Object -First 1)
     if ($Disc) { Say "  Found the disc in $Disc" }
   }
+  # A folder holding the image (the launcher's pick): the image in it.
+  if ($Disc -and (Test-Path $Disc -PathType Container) -and -not (Test-Path (Join-Path $Disc 'data1.hdr')) -and
+      -not (Test-Path (Join-Path $Disc 'Mech3.exe'))) {
+    $img = Get-ChildItem $Disc -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.iso', '.mdf' } |
+           Sort-Object Extension | Select-Object -First 1
+    if ($img) { $Disc = $img.FullName; Say "  The image: $Disc" }
+  }
+  if (-not $Disc -and $Yes) { Fail "the MechWarrior 3 disc was not found. Insert it, or give its drive, its .iso/.mdf (or a folder holding it) or an installed copy with -GameDir." }
   while (-not ($Disc -and (Test-Path $Disc))) {
     $Disc = (Read-Host "  Paste the drive, disc image (.iso, .mdf) or install folder of MechWarrior 3").Trim('"', ' ')
   }
@@ -144,21 +180,24 @@ else { Run "Lifting" ($pyargs + @('run_lift.py')) }
 # ---------------------------------------------------------------- build
 Step 5 "Building build\mw3.exe (10 to 30 minutes)"
 # Always: the build only compiles what changed (seconds when nothing did).
-$env:CMAKE_ARGS = "-DPCRECOMP=$Toolkit"
+$env:CMAKE_ARGS = "-DPCRECOMP=$($Toolkit -replace '\\', '/')"
 Run "Compiling" @('cmd', '/c', (Join-Path $Root 'build.cmd'))
 Run "Mapping and binding Mech3.exe" @((Join-Path $Root 'build\mw3.exe'))
 
 # ---------------------------------------------------------------- shortcut
 Step 6 "Making the shortcut"
-$lnk = Join-Path $Root 'MechWarrior 3 (recomp).cmd'
-Set-Content -Path $lnk -Encoding ASCII -Value @(
-  '@echo off',
-  'rem Runs the recompiled game. Bring-up: see the README Status section for how far it gets.',
-  'cd /d "%~dp0"',
-  'build\mw3.exe --run')
+$lnk = Join-Path $Root 'MechWarrior 3.lnk'
+$sh = New-Object -ComObject WScript.Shell
+$s = $sh.CreateShortcut($lnk)
+$s.TargetPath = Join-Path $Root 'build\mw3.exe'
+$s.Arguments = '--run'
+$s.WorkingDirectory = $Root
+$s.IconLocation = (Join-Path $Root 'game\Mech3.exe') + ',0'
+$s.Save()
 Say "  $lnk"
 
+if (-not (Test-Path $lnk)) { Fail "the shortcut was not made." }
 Write-Host ""
-Say "Done. Double-click 'MechWarrior 3 (recomp).cmd' to run it." 'Green'
-Say "This is early bring-up: read the README's Status section for what to expect."
-Read-Host "Press Enter to close" | Out-Null
+Say "Done. Double-click 'MechWarrior 3' in this folder to play." 'Green'
+Pause-End
+exit 0

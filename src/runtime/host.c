@@ -168,7 +168,11 @@ present_hooks present_title = { .name = "MechWarrior 3", .section = "mw3" };
 static WNDPROC g_game_proc;
 static int g_classic, g_fps;
 static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    if (m == WM_SIZE && wp != SIZE_MINIMIZED) d3d6_resized();
+    /* The game's procedure answers WM_WINDOWPOSCHANGED itself, so Windows
+     * never sends its window WM_SIZE: the size is taken from both. */
+    if ((m == WM_SIZE && wp != SIZE_MINIMIZED) ||
+        (m == WM_WINDOWPOSCHANGED && !(((WINDOWPOS*)lp)->flags & SWP_NOSIZE) && !IsIconic(h)))
+        d3d6_resized();
     if (m == WM_ERASEBKGND) return 1;   /* the swap chain covers it */
     return CallWindowProcA(g_game_proc, h, m, wp, lp);
 }
@@ -202,9 +206,13 @@ static void shim_PeekMessageA(void) {
     RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
 }
 
+void shim_DirectSoundCreate(void);   /* sound.c */
+void sound_tap(const char* path);
+
 static native32_shim_t g_shims[] = {
     { "PeekMessageA", shim_PeekMessageA },
     { "DirectDrawCreate", shim_DirectDrawCreate },
+    { "DSOUND.dll#1", shim_DirectSoundCreate },   /* sound.c: --wav */
     { "RegOpenKeyExA", shim_RegOpenKeyExA },
     { "GetLogicalDriveStringsA", shim_GetLogicalDriveStringsA },
     { "GetDriveTypeA", shim_GetDriveTypeA },
@@ -227,6 +235,16 @@ static LRESULT CALLBACK ir50_proc(DWORD_PTR id, HDRVR drv, UINT msg, LPARAM l1, 
         g_ir50(0, (HDRVR)1, DRV_ENABLE, 0, 0);
     }
     if (msg == DRV_LOAD || msg == DRV_ENABLE || msg == DRV_DISABLE || msg == DRV_FREE) return 1;
+    /* VfW sends a function driver ICM_GETINFO with id 0 and no DRV_OPEN
+     * first: such messages get one instance, opened here (POD's indeo.c) */
+    static DWORD_PTR shared;
+    if (!id && msg >= DRV_USER) {
+        if (!shared) {
+            static ICOPEN open = { sizeof open, ICTYPE_VIDEO, mmioFOURCC('i', 'v', '5', '0'), 0, ICMODE_QUERY };
+            shared = (DWORD_PTR)g_ir50(0, (HDRVR)1, DRV_OPEN, 0, (LPARAM)&open);
+        }
+        id = shared;
+    }
     return g_ir50(id, drv ? drv : (HDRVR)1, msg, l1, l2);
 }
 static void install_indeo(void) {
@@ -405,6 +423,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
         else if (!strcmp(argv[i], "--fps")) g_fps = 1;
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) sound_tap(argv[++i]);
         else if (!strcmp(argv[i], "--env") && i + 1 < argc) _putenv(argv[++i]);   /* D3D6_LOG=1, ... */
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) GetFullPathNameA(argv[++i], MAX_PATH, g_script, NULL);
         else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0, g_classic = 1;
@@ -413,7 +432,7 @@ int main(int argc, char** argv) {
             g_shots[g_nshots].s = strtoul(argv[i + 1], NULL, 0), g_shots[g_nshots++].file = argv[i + 2], i += 2;
         else {
             printf("usage: mw3 [--run] [--game DIR] [--watchdog S] [--native-trace] [--callbacks]\n"
-                   "           [--d3d6-log] [--fps] [--classic] [--shot S FILE.bmp]... [--script FILE] [-- game args]\n"
+                   "           [--d3d6-log] [--fps] [--wav FILE] [--classic] [--shot S FILE.bmp]... [--script FILE] [-- game args]\n"
                    "  without --run: map and bind Mech3.exe, then stop (no window)\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;

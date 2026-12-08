@@ -1,0 +1,17 @@
+{
+  "title": "MechWarrior 3",
+  "repo": "sp00nznet/mechwarrior3-recomp",
+  "accent": "#7a8c3c",
+  "note": {
+    "windows": "Choose your MechWarrior 3 CD, a folder holding its .iso or .mdf image, or an installed copy. The first build takes 20 to 40 minutes and about 3 GB. Python and the Visual Studio Build Tools are installed if they are missing; the Build Tools are about 3 GB, and Windows asks for permission once."
+  },
+  "game": {
+    "name": "MechWarrior 3 (CD)",
+    "files": ["data1.hdr|*.mdf|*.iso|Mech3.exe"]
+  },
+  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "main", "dir": "pcrecomp" }],
+  "setup": {
+    "windows": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\setup.ps1", "-Yes", "-GameDir", "{game}"]
+  },
+  "play": "MechWarrior 3.lnk"
+}
