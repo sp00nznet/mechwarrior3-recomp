@@ -53,6 +53,8 @@ endif()
 set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "/w;${GEN_OPT}")
 set_source_files_properties(src/runtime/host.c PROPERTIES COMPILE_OPTIONS "/W3")
 target_link_libraries(mw3 PRIVATE user32 gdi32 kernel32 advapi32 vfw32)
+include(${PCRECOMP}/cmake/pcrecomp_gpu3d.cmake)
+pcrecomp_gpu3d(mw3)           # Direct3D 6 on Direct3D 11 (gpu3d/d3d6)
 
 option(MW3_TRACE "record a ring buffer of lifted function entries" OFF)
 if(MW3_TRACE)

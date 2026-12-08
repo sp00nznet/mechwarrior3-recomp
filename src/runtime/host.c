@@ -20,6 +20,8 @@
 
 #include "native32.h"
 #include "recomp_trace.h"
+#include "gpu3d/gpu3d.h"
+#include "gpu3d/d3d6.h"
 
 extern const uint32_t mw3_entry_va;      /* recomp_dispatch.c */
 
@@ -27,7 +29,7 @@ extern const uint32_t mw3_entry_va;      /* recomp_dispatch.c */
 
 static DWORD g_watchdog_s;
 static char  g_game[MAX_PATH];           /* the game folder, with a trailing '\' */
-static char  g_guest_exe[MAX_PATH], g_guest_cmdline[MAX_PATH + 3];
+static char  g_guest_exe[MAX_PATH], g_guest_cmdline[2 * MAX_PATH];
 
 #define ARG(n) MEM32(g_esp + 4 + 4 * (n))
 #define RET(v, nargs) do { g_eax = (uint32_t)(v); g_esp += 4 + 4 * (nargs); } while (0)
@@ -145,7 +147,17 @@ static void shim_RegOpenKeyExA(void) {
     RET(RegOpenKeyExA(root, sub, ARG(2), ARG(3), out), 5);
 }
 
+/* DirectDrawCreate: native32's own (its DirectDraw fixes), then Direct3D 6
+ * on Direct3D 11 (pcrecomp gpu3d/d3d6). */
+static void shim_DirectDrawCreate(void) {
+    uint32_t out = ARG(1);
+    native32_shim("DirectDrawCreate")();
+    if (g_d3d6.log) fprintf(stderr, "[host] DirectDrawCreate: %08X\n", g_eax);
+    if (g_eax == 0 && out && MEM32(out)) d3d6_attach((void*)(uintptr_t)MEM32(out));
+}
+
 static native32_shim_t g_shims[] = {
+    { "DirectDrawCreate", shim_DirectDrawCreate },
     { "RegOpenKeyExA", shim_RegOpenKeyExA },
     { "GetLogicalDriveStringsA", shim_GetLogicalDriveStringsA },
     { "GetDriveTypeA", shim_GetDriveTypeA },
@@ -157,11 +169,23 @@ static native32_shim_t g_shims[] = {
 
 /* The movies are Indeo 5 (IV50). The game ships the codec, Ir50_32.dll, and
  * its installer registered it; Windows no longer does. Install it for this
- * process only, so ICLocate finds it. */
+ * process only, so ICLocate finds it. A function driver is never sent
+ * DRV_LOAD and DRV_ENABLE, which set the codec up (without them its first
+ * query reads through NULL): they go to it once, first (POD's indeo.c). */
+static DRIVERPROC g_ir50;
+static LRESULT CALLBACK ir50_proc(DWORD_PTR id, HDRVR drv, UINT msg, LPARAM l1, LPARAM l2) {
+    static LONG loaded;
+    if (!InterlockedExchange(&loaded, 1)) {
+        g_ir50(0, (HDRVR)1, DRV_LOAD, 0, 0);
+        g_ir50(0, (HDRVR)1, DRV_ENABLE, 0, 0);
+    }
+    if (msg == DRV_LOAD || msg == DRV_ENABLE || msg == DRV_DISABLE || msg == DRV_FREE) return 1;
+    return g_ir50(id, drv ? drv : (HDRVR)1, msg, l1, l2);
+}
 static void install_indeo(void) {
     HMODULE ir50 = LoadLibraryA("Ir50_32.dll");
-    FARPROC proc = ir50 ? GetProcAddress(ir50, "DriverProc") : NULL;
-    if (!proc || !ICInstall(ICTYPE_VIDEO, mmioFOURCC('I', 'V', '5', '0'), (LPARAM)proc, NULL, ICINSTALL_FUNCTION))
+    g_ir50 = ir50 ? (DRIVERPROC)GetProcAddress(ir50, "DriverProc") : NULL;
+    if (!g_ir50 || !ICInstall(ICTYPE_VIDEO, mmioFOURCC('I', 'V', '5', '0'), (LPARAM)ir50_proc, NULL, ICINSTALL_FUNCTION))
         fprintf(stderr, "  warning: Indeo 5 codec not installed, the movies will not play\n");
 }
 
@@ -202,6 +226,92 @@ static LONG CALLBACK crash(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* --shot S FILE: the picture presented S seconds in, as a BMP. */
+static struct { DWORD s; const char* file; } g_shots[16];
+static int g_nshots;
+/* Before gpu3d has presented anything: the screen through GDI. */
+static void shot_screen(const char* file) {
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    HDC sdc = GetDC(NULL), mdc = CreateCompatibleDC(sdc);
+    BITMAPINFOHEADER bi = { sizeof bi, w, h, 1, 24, BI_RGB };
+    void* bits = NULL;
+    HBITMAP bm = CreateDIBSection(sdc, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    FILE* f = bm ? fopen(file, "wb") : NULL;
+    if (f) {
+        SelectObject(mdc, bm);
+        BitBlt(mdc, 0, 0, w, h, sdc, 0, 0, SRCCOPY);
+        GdiFlush();
+        DWORD size = (DWORD)(((w * 3 + 3) & ~3) * h);
+        BITMAPFILEHEADER fh = { 0x4D42, sizeof fh + sizeof bi + size, 0, 0, sizeof fh + sizeof bi };
+        fwrite(&fh, sizeof fh, 1, f), fwrite(&bi, sizeof bi, 1, f), fwrite(bits, size, 1, f);
+        fclose(f);
+    }
+    if (bm) DeleteObject(bm);
+    DeleteDC(mdc);
+    ReleaseDC(NULL, sdc);
+}
+
+static DWORD WINAPI shooter(LPVOID unused) {
+    DWORD t = 0;
+    (void)unused;
+    for (int i = 0; i < g_nshots; i++) {
+        if (g_shots[i].s > t) Sleep((g_shots[i].s - t) * 1000), t = g_shots[i].s;
+        fprintf(stderr, "[shot] %u s: %s (%ld frames)\n", (unsigned)t, g_shots[i].file, d3d6_frames());
+        if (gpu3d_ready() && d3d6_frames()) gpu3d_shot(g_shots[i].file);
+        else shot_screen(g_shots[i].file);
+    }
+    return 0;
+}
+
+/* --script FILE: timed input through native32's synthetic DirectInput, one
+ * step a line, S seconds from the start (# comments):
+ *   S key DIK [MS]     a key (DIK_ code, 0x1C Enter) down, MS ms (100), up
+ *   S down DIK / S up DIK
+ *   S mouse DX DY      the mouse moved
+ *   S click [B] [MS]   a mouse button (0 left) pressed and let go
+ *   S shot FILE        the picture now, as --shot */
+static char g_script[MAX_PATH];
+static DWORD WINAPI scripter(LPVOID unused) {
+    FILE* f = fopen(g_script, "r");
+    char line[512], what[16], file[2 * MAX_PATH];
+    double s, t = 0;
+    (void)unused;
+    if (!f) { fprintf(stderr, "[script] cannot open %s\n", g_script); return 0; }
+    while (fgets(line, sizeof line, f)) {
+        int a = 0, b = 0, n;
+        if (line[0] == '#' || sscanf(line, "%lf %15s %n", &s, what, &n) < 2) continue;
+        if (s > t) Sleep((DWORD)((s - t) * 1000)), t = s;
+        const char* rest = line + n;
+        fprintf(stderr, "[script] %s", line);
+        if (!strcmp(what, "key") || !strcmp(what, "down") || !strcmp(what, "up")) {
+            b = 100;
+            sscanf(rest, "%i %i", &a, &b);
+            if (strcmp(what, "up")) native32_input_key(a, 1);
+            if (!strcmp(what, "key")) Sleep(b), t += b / 1000.0;
+            if (strcmp(what, "down")) native32_input_key(a, 0);
+        } else if (!strcmp(what, "mouse")) {
+            sscanf(rest, "%i %i", &a, &b);
+            native32_input_mouse(a, b, 0);
+        } else if (!strcmp(what, "click")) {
+            b = 100;
+            sscanf(rest, "%i %i", &a, &b);
+            native32_input_button(a, 1), Sleep(b), t += b / 1000.0, native32_input_button(a, 0);
+        } else if (!strcmp(what, "shot") && sscanf(rest, "%200s", file) == 1) {
+            if (!strchr(file, ':')) {   /* beside the script */
+                char dir[MAX_PATH];
+                strcpy(dir, g_script);
+                *strrchr(dir, '\\') = 0;
+                memmove(file + strlen(dir) + 1, file, strlen(file) + 1);
+                memcpy(file, dir, strlen(dir)), file[strlen(dir)] = '\\';
+            }
+            if (gpu3d_ready() && d3d6_frames()) gpu3d_shot(file);
+            else shot_screen(file);
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
 static DWORD WINAPI watchdog(LPVOID unused) {
     (void)unused;
     Sleep(g_watchdog_s * 1000);
@@ -215,11 +325,12 @@ static DWORD WINAPI watchdog(LPVOID unused) {
 
 int main(int argc, char** argv) {
     const char* game = "game";
-    int run = 0;
+    int run = 0, guest_args = argc;
     /* Redirected stderr is block-buffered, and the guest can end the process
      * natively (TerminateProcess, MSVCRT's exit): keep every line. */
     setvbuf(stderr, NULL, _IONBF, 0);
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--")) { guest_args = i + 1; break; }   /* the rest is the game's */
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
         if (!strcmp(argv[i], "--run")) run = 1;
@@ -227,8 +338,14 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
+        else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
+        else if (!strcmp(argv[i], "--script") && i + 1 < argc) GetFullPathNameA(argv[++i], MAX_PATH, g_script, NULL);
+        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0;
+        else if (!strcmp(argv[i], "--shot") && i + 2 < argc && g_nshots < 16)
+            g_shots[g_nshots].s = strtoul(argv[i + 1], NULL, 0), g_shots[g_nshots++].file = argv[i + 2], i += 2;
         else {
             printf("usage: mw3 [--run] [--game DIR] [--watchdog S] [--native-trace] [--callbacks]\n"
+                   "           [--d3d6-log] [--classic] [--shot S FILE.bmp]... [--script FILE] [-- game args]\n"
                    "  without --run: map and bind Mech3.exe, then stop (no window)\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;
@@ -238,6 +355,9 @@ int main(int argc, char** argv) {
     if (g_game[strlen(g_game) - 1] != '\\') strcat(g_game, "\\");
     _snprintf(g_guest_exe, sizeof g_guest_exe - 1, "%sMech3.exe", g_game);
     _snprintf(g_guest_cmdline, sizeof g_guest_cmdline - 1, "\"%s\"", g_guest_exe);
+    for (int i = guest_args; i < argc; i++)   /* -nofmv, ... */
+        strncat(strncat(g_guest_cmdline, " ", sizeof g_guest_cmdline - strlen(g_guest_cmdline) - 1),
+                argv[i], sizeof g_guest_cmdline - strlen(g_guest_cmdline) - 1);
 
     /* MFC42.DLL, MSVCP50.DLL and IFORCE2.dll come from the game folder, as
      * they did from the install folder on Windows 98. */
@@ -265,6 +385,8 @@ int main(int argc, char** argv) {
     /* The game opens zbd\ and video\ relative to its own folder. */
     if (!SetCurrentDirectoryA(g_game)) { fprintf(stderr, "cannot enter %s\n", g_game); return 1; }
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
+    if (g_nshots) CloseHandle(CreateThread(NULL, 0, shooter, NULL, 0, NULL));
+    if (g_script[0]) native32_input_synthetic(1), CloseHandle(CreateThread(NULL, 0, scripter, NULL, 0, NULL));
     printf("  entering 0x%08X\n\n", mw3_entry_va);
     fflush(stdout);
     native32_call_guest(mw3_entry_va, 0, NULL);
