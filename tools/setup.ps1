@@ -109,7 +109,7 @@ if (-not (Test-Path (Join-Path $T 'lift\lift32.py'))) {
 # The toolkit pieces this game needs, each found by a line it adds.
 $need = @(@('native32', 'runtime\native32\native32.h', 'native32_input_synthetic'),
           @('the shared presenter', 'runtime\present\present_win.c', 'present_attach'),
-          @('Direct3D 6 in a window (gpu3d d3d6)', 'runtime\gpu3d\d3d6.h', 'int windowed;'))
+          @('Direct3D 6 in a window (gpu3d d3d6, pcrecomp #266)', 'runtime\gpu3d\d3d6.h', 'int windowed;'))
 $missing = @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
   -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] })
