@@ -16,8 +16,8 @@ the intro, the menus, Instant Action, the mech walking on scripted input.
   script, at about 30 fps on Windows' software renderer (WARP) in a netlab
   VM. The game's DirectDraw 4 / Direct3D 6 goes to pcrecomp's `gpu3d/d3d6`
   on Direct3D 11 (`d3d6_attach` after its `DirectDrawCreate`); its exclusive
-  full screen stays in a window there (pcrecomp `feat/gpu3d-gamez`, shared
-  with the Crimson Skies and Recoil recomps, not merged yet).
+  full screen stays in a window there (pcrecomp #266, 41d658b, shared
+  with the Crimson Skies and Recoil recomps).
 - The remaster: pcrecomp's presenter on the game's window (resizable,
   F11/Alt+Enter, F10, `mw3.ini`), the window's size passed to gpu3d (the
   game answers `WM_WINDOWPOSCHANGED` itself, so `WM_SIZE` never comes);
@@ -37,8 +37,8 @@ the intro, the menus, Instant Action, the mech walking on scripted input.
   the `.iso`/`.mdf`, the `MechWarrior 3` shortcut), `setup.sh` (no build
   there yet), `launcher/launcher.json` and the installer workflow. Proven
   from a fresh clone on the test VM (`RECOMP_LAUNCHER=1`, an `.iso`, pcrecomp
-  `main` + `feat/gpu3d-gamez`): exit 0 in about 12 minutes, and that build
-  starts to the main menu.
+  `main` 41d658b, cloned by Setup): exit 0 in about 9 minutes, and that
+  build reaches the main menu and walks the mech in Instant Action.
 - The whole of `Mech3.exe` recompiled to C with pcrecomp `main`
   (`disasm32`, `generate`, `lift32`): 17,719 catalogued functions, 17,727
   lifted, 0 lift errors, 2.88M lines in 45 files (the first pass, on older

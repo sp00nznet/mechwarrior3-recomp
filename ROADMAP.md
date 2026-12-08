@@ -5,10 +5,6 @@ is in the README's Status section and in `docs/`.
 
 ## Next
 
-- **pcrecomp `feat/gpu3d-gamez` on `main`.** The display depends on it (the
-  game's full screen kept in a window, its z-buffer in system memory, its
-  depth cleared by a `DDBLT_DEPTHFILL` blit). It is the Crimson Skies
-  recomp's PR; once merged, a fresh Setup builds a playable copy from `main`.
 - **Hor+ and the 3D at the window's resolution.** Today the 3D is the
   game's 640x480 picture scaled. The game has three fixed modes
   (`ZVID_640x480/800x600/1024x768`) and a camera with separate horizontal

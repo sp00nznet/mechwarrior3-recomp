@@ -145,8 +145,8 @@ into a WAV, so a muted run proves its sound), `--fps`, `--d3d6-log`,
 menu and goes through Instant Action into a mission, where the mech walks,
 turns and twists its torso on scripted input, at about 30 fps on Windows'
 software renderer in a VM; its sound is proven by a muted run's WAV. It has
-**not been played by a person on a real GPU yet**, and it needs a pcrecomp
-change that is not on `main` yet (below).
+**not been played by a person on a real GPU yet**. It builds from pcrecomp
+`main` (41d658b or later).
 
 | Stage | State |
 |---|---|
@@ -155,7 +155,7 @@ change that is not on `main` yet (below).
 | Function catalog (`disasm32`, no IDA) | 17,719 functions, 94.7% of the code bytes, about 2 minutes |
 | Lift (`run_lift.py`) | **whole program**: 17,727 functions, 0 lift errors, 2.88M lines of C in 45 files |
 | Host (`build/mw3.exe`, 32-bit, pcrecomp `native32`) | all 472 imports bound (454 to the real DLLs, 18 shimmed), 0 unresolved |
-| Display | DirectDraw 4 / Direct3D 6 through pcrecomp `gpu3d/d3d6` on Direct3D 11. **Needs pcrecomp's `feat/gpu3d-gamez`** (the game's full screen kept in a window, its z-buffer and its depth clear), shared with the Crimson Skies and Recoil recomps and not merged yet; Setup says so if your pcrecomp lacks it. Tested only on WARP (Microsoft Basic Render Driver) in a netlab VM: ~600 draws, ~1,000 triangles, ~30 fps in a mission |
+| Display | DirectDraw 4 / Direct3D 6 through pcrecomp `gpu3d/d3d6` on Direct3D 11. The game's full screen kept in a window, its z-buffer and its depth clear come from pcrecomp #266 (41d658b, shared with the Crimson Skies and Recoil recomps); Setup says so if your pcrecomp predates it. Tested only on WARP (Microsoft Basic Render Driver) in a netlab VM: ~600 draws, ~1,000 triangles, ~30 fps in a mission |
 | Movies | Indeo 5 intro and briefings play (15 fps, the movies' own rate) |
 | Menus | main menu, pilot entry, Instant Action setup, the briefing map, Launch: driven by scripted mouse and keys |
 | In a mission | Instant Action, Big Lake: the cockpit, the HUD, the town, the sky; the legs turn, the torso twists, the throttle walks the mech (40 m in 8 s) |
@@ -163,13 +163,15 @@ change that is not on `main` yet (below).
 | Sound | DirectSound, the game's own mixing; a muted run's `--wav` tap holds the menu clicks and the mission's sound. Movie audio streams and is not in the tap |
 | Pad | the game's own DirectInput joystick support; not tried on a real pad |
 | `--classic` | the original path (Windows' DirectDraw): before the shared layer it stopped at the first surface `Unlock` (16-bit mode, NVIDIA's driver); not retried since |
-| Setup | proven from a fresh clone (bbef4ee) on the test VM as recomp-launcher runs it (`RECOMP_LAUNCHER=1`, `-Yes`, `-GameDir` a folder holding `MW3.iso`), with pcrecomp `main` + `feat/gpu3d-gamez` beside it: unpacked the image, catalog, lift (0 errors), build, shortcut in about 12 minutes, exit 0; that build starts to the main menu. With pcrecomp `main` alone it stops at step 1 and says the gpu3d change is missing |
+| Setup | proven from a fresh clone (105f8a5) on the test VM as recomp-launcher runs it (`RECOMP_LAUNCHER=1`, `-Yes`, `-GameDir` a folder holding `MW3.iso`): Setup cloned pcrecomp `main` (41d658b) itself, unpacked the image, catalogued, lifted (0 errors), built and made the shortcut in about 9 minutes, exit 0; that build reaches the main menu and, on a script, walks the mech in Instant Action (~36 fps on WARP) |
 | Not tried | the campaign, multiplayer, force feedback (`IFORCE2.dll`) |
 
 Conformance (`tools/conformance.py`, figures in `conformance.json`) still has
 the first lift's baseline; its run milestones need a display.
 
 ## Screenshots
+
+`fresh-clone.png`: the build a fresh Setup made on pcrecomp `main`, left to right and down: the main menu; Instant Action; the legs turned; the throttle up, 37 m walked.
 
 `docs/screenshots/`: all from netlab's test VM (WARP, no GPU), taken by
 `--script` through gpu3d.
