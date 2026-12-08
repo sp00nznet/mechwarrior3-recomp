@@ -163,7 +163,7 @@ change that is not on `main` yet (below).
 | Sound | DirectSound, the game's own mixing; a muted run's `--wav` tap holds the menu clicks and the mission's sound. Movie audio streams and is not in the tap |
 | Pad | the game's own DirectInput joystick support; not tried on a real pad |
 | `--classic` | the original path (Windows' DirectDraw): before the shared layer it stopped at the first surface `Unlock` (16-bit mode, NVIDIA's driver); not retried since |
-| Setup | `Setup.cmd -Yes -GameDir <image>` from a fresh clone on the test VM as recomp-launcher runs it: see [CHANGELOG.md](CHANGELOG.md) for the result |
+| Setup | proven from a fresh clone (bbef4ee) on the test VM as recomp-launcher runs it (`RECOMP_LAUNCHER=1`, `-Yes`, `-GameDir` a folder holding `MW3.iso`), with pcrecomp `main` + `feat/gpu3d-gamez` beside it: unpacked the image, catalog, lift (0 errors), build, shortcut in about 12 minutes, exit 0; that build starts to the main menu. With pcrecomp `main` alone it stops at step 1 and says the gpu3d change is missing |
 | Not tried | the campaign, multiplayer, force feedback (`IFORCE2.dll`) |
 
 Conformance (`tools/conformance.py`, figures in `conformance.json`) still has

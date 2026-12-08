@@ -35,7 +35,10 @@ the intro, the menus, Instant Action, the mech walking on scripted input.
   house pattern (recomp-launcher's `RECOMP_LAUNCHER=1`, pcrecomp cloned
   beside the repo as `pcrecomp`, the Build Tools offered, a folder holding
   the `.iso`/`.mdf`, the `MechWarrior 3` shortcut), `setup.sh` (no build
-  there yet), `launcher/launcher.json` and the installer workflow.
+  there yet), `launcher/launcher.json` and the installer workflow. Proven
+  from a fresh clone on the test VM (`RECOMP_LAUNCHER=1`, an `.iso`, pcrecomp
+  `main` + `feat/gpu3d-gamez`): exit 0 in about 12 minutes, and that build
+  starts to the main menu.
 - The whole of `Mech3.exe` recompiled to C with pcrecomp `main`
   (`disasm32`, `generate`, `lift32`): 17,719 catalogued functions, 17,727
   lifted, 0 lift errors, 2.88M lines in 45 files (the first pass, on older
