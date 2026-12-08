@@ -22,6 +22,7 @@
 #include "recomp_trace.h"
 #include "gpu3d/gpu3d.h"
 #include "gpu3d/d3d6.h"
+#include "present/present.h"
 
 extern const uint32_t mw3_entry_va;      /* recomp_dispatch.c */
 
@@ -156,7 +157,53 @@ static void shim_DirectDrawCreate(void) {
     if (g_eax == 0 && out && MEM32(out)) d3d6_attach((void*)(uintptr_t)MEM32(out));
 }
 
+/* ---- the window: pcrecomp's presenter ------------------------------------
+ * d3d6 keeps the game's full screen in its own window (d3d6_window, from its
+ * SetCooperativeLevel). At the game's next PeekMessage, on its thread, the
+ * window goes to present_attach: resizable, F10's menu, F11 and Alt+Enter,
+ * its place and size in mw3.ini. gpu3d draws into it at its size, and ours,
+ * under the presenter's procedure, tells d3d6 when the size changed.
+ * --classic leaves the window as the game made it. */
+present_hooks present_title = { .name = "MechWarrior 3", .section = "mw3" };
+static WNDPROC g_game_proc;
+static int g_classic, g_fps;
+static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_SIZE && wp != SIZE_MINIMIZED) d3d6_resized();
+    if (m == WM_ERASEBKGND) return 1;   /* the swap chain covers it */
+    return CallWindowProcA(g_game_proc, h, m, wp, lp);
+}
+static void attach_window(void) {
+    static int done;
+    HWND w = (HWND)d3d6_window();
+    if (done || !w || g_classic) return;
+    done = 1;
+    {
+        char cls[64] = "";
+        RECT c0;
+        GetClassNameA(w, cls, sizeof cls);
+        GetClientRect(w, &c0);
+        fprintf(stderr, "[host] the game's window %p \"%s\": %dx%d, style %08lX, parent %p\n", (void*)w, cls,
+                (int)c0.right, (int)c0.bottom, (unsigned long)GetWindowLongA(w, GWL_STYLE), (void*)GetParent(w));
+    }
+    RECT wa, r;   /* the first size: 4:3 at 85% of the work area's height (then the ini's) */
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
+    int ch = (wa.bottom - wa.top) * 85 / 100;
+    SetRect(&r, 0, 0, ch * 4 / 3, ch);
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    SetWindowPos(w, HWND_NOTOPMOST, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE);
+    g_game_proc = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)host_wndproc);
+    present_attach(w);
+    g_gpu3d.vsync = g_present.vsync;
+    GetClientRect(w, &r);
+    fprintf(stderr, "[host] the window: %dx%d (F10 settings, F11 fullscreen)\n", (int)r.right, (int)r.bottom);
+}
+static void shim_PeekMessageA(void) {
+    attach_window();
+    RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
+}
+
 static native32_shim_t g_shims[] = {
+    { "PeekMessageA", shim_PeekMessageA },
     { "DirectDrawCreate", shim_DirectDrawCreate },
     { "RegOpenKeyExA", shim_RegOpenKeyExA },
     { "GetLogicalDriveStringsA", shim_GetLogicalDriveStringsA },
@@ -269,7 +316,8 @@ static DWORD WINAPI shooter(LPVOID unused) {
  *   S down DIK / S up DIK
  *   S mouse DX DY      the mouse moved
  *   S click [B] [MS]   a mouse button (0 left) pressed and let go
- *   S shot FILE        the picture now, as --shot */
+ *   S shot FILE        the picture now, as --shot
+ *   S screen FILE      the whole screen, through GDI */
 static char g_script[MAX_PATH];
 static DWORD WINAPI scripter(LPVOID unused) {
     FILE* f = fopen(g_script, "r");
@@ -296,7 +344,7 @@ static DWORD WINAPI scripter(LPVOID unused) {
             b = 100;
             sscanf(rest, "%i %i", &a, &b);
             native32_input_button(a, 1), Sleep(b), t += b / 1000.0, native32_input_button(a, 0);
-        } else if (!strcmp(what, "shot") && sscanf(rest, "%200s", file) == 1) {
+        } else if ((!strcmp(what, "shot") || !strcmp(what, "screen")) && sscanf(rest, "%200s", file) == 1) {
             if (!strchr(file, ':')) {   /* beside the script */
                 char dir[MAX_PATH];
                 strcpy(dir, g_script);
@@ -304,12 +352,28 @@ static DWORD WINAPI scripter(LPVOID unused) {
                 memmove(file + strlen(dir) + 1, file, strlen(file) + 1);
                 memcpy(file, dir, strlen(dir)), file[strlen(dir)] = '\\';
             }
-            if (gpu3d_ready() && d3d6_frames()) gpu3d_shot(file);
+            if (what[1] == 'h' && gpu3d_ready() && d3d6_frames()) gpu3d_shot(file);
             else shot_screen(file);
         }
     }
     fclose(f);
     return 0;
+}
+
+/* --fps: d3d6's counts every 5 s, a frame's worth. */
+static DWORD WINAPI fps_line(LPVOID unused) {
+    d3d6_counts c0 = g_d3d6_counts;
+    (void)unused;
+    for (;;) {
+        Sleep(5000);
+        d3d6_counts c = g_d3d6_counts;
+        long f = c.frames - c0.frames ? c.frames - c0.frames : 1;
+        fprintf(stderr, "[fps] %.1f  (a frame: %ld draws, %ld triangles, %ld uploads, %ld 2D layers, %.1f ms in d3d6; %ld blits, %.1f ms)\n",
+                (c.frames - c0.frames) / 5.0, (c.draws - c0.draws) / f, (c.tris - c0.tris) / f,
+                (c.uploads - c0.uploads) / f, (c.layers - c0.layers) / f, (c.us - c0.us) / 1000.0 / f,
+                (c.blits - c0.blits) / f, (c.blit_us - c0.blit_us) / 1000.0 / f);
+        c0 = c;
+    }
 }
 
 static DWORD WINAPI watchdog(LPVOID unused) {
@@ -329,6 +393,7 @@ int main(int argc, char** argv) {
     /* Redirected stderr is block-buffered, and the guest can end the process
      * natively (TerminateProcess, MSVCRT's exit): keep every line. */
     setvbuf(stderr, NULL, _IONBF, 0);
+    present_load_settings();   /* mw3.ini beside the program; the command line wins */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--")) { guest_args = i + 1; break; }   /* the rest is the game's */
         int n = recomp_trace_arg(argc, argv, i);
@@ -339,13 +404,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
+        else if (!strcmp(argv[i], "--fps")) g_fps = 1;
+        else if (!strcmp(argv[i], "--env") && i + 1 < argc) _putenv(argv[++i]);   /* D3D6_LOG=1, ... */
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) GetFullPathNameA(argv[++i], MAX_PATH, g_script, NULL);
-        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0;
+        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0, g_classic = 1;
+        else if (present_arg(argc, argv, &i)) continue;   /* --fullscreen, --windowed, --vsync 0|1, --no-pad */
         else if (!strcmp(argv[i], "--shot") && i + 2 < argc && g_nshots < 16)
             g_shots[g_nshots].s = strtoul(argv[i + 1], NULL, 0), g_shots[g_nshots++].file = argv[i + 2], i += 2;
         else {
             printf("usage: mw3 [--run] [--game DIR] [--watchdog S] [--native-trace] [--callbacks]\n"
-                   "           [--d3d6-log] [--classic] [--shot S FILE.bmp]... [--script FILE] [-- game args]\n"
+                   "           [--d3d6-log] [--fps] [--classic] [--shot S FILE.bmp]... [--script FILE] [-- game args]\n"
                    "  without --run: map and bind Mech3.exe, then stop (no window)\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;
@@ -363,6 +431,7 @@ int main(int argc, char** argv) {
      * they did from the install folder on Windows 98. */
     SetDllDirectoryA(g_game);
     native32_init();
+    if (!g_classic) present_dpi_aware();
     install_indeo();
     AddVectoredExceptionHandler(0, crash);
     printf("MechWarrior 3 recomp host\n  lifted functions in dispatch: %u\n", recomp_dispatch_count);
@@ -386,6 +455,7 @@ int main(int argc, char** argv) {
     if (!SetCurrentDirectoryA(g_game)) { fprintf(stderr, "cannot enter %s\n", g_game); return 1; }
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     if (g_nshots) CloseHandle(CreateThread(NULL, 0, shooter, NULL, 0, NULL));
+    if (g_fps) CloseHandle(CreateThread(NULL, 0, fps_line, NULL, 0, NULL));
     if (g_script[0]) native32_input_synthetic(1), CloseHandle(CreateThread(NULL, 0, scripter, NULL, 0, NULL));
     printf("  entering 0x%08X\n\n", mw3_entry_va);
     fflush(stdout);

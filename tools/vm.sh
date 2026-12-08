@@ -30,7 +30,7 @@ printf '%s\n' "$args" > "$OUT/$name.args"
 w=$(printf %s "$VMDIR" | tr / '\\')
 timeout -k 5 60 ssh -o BatchMode=yes "$VM" "cmd /c if not exist $w mkdir $w" || true
 timeout -k 5 120 scp -q "$BUILD" "$ROOT/tools/vmrun.ps1" "$OUT/$name.args" $sends "$VM:$VMDIR/"
-for try in 1 2 3; do   # the box is shared: a busy lock is waited out 60 s at a time
+for try in $(seq 15); do   # the box is shared: a busy lock is waited out 60 s at a time
   NETLAB_LOCK_TIMEOUT=60 timeout -k 10 $((secs + 90)) "$NETLAB/netlab" lock "$BOX" -- \
     ssh -o BatchMode=yes "$VM" "powershell -NoProfile -ExecutionPolicy Bypass -File $VMDIR/vmrun.ps1 -Name $name -Secs $secs -Game $GAME -Out $VMDIR${HEADLESS:+ -Headless}" \
     > "$OUT/$name.ssh.txt" 2>&1 || echo "[vm.sh] ssh/lock exit $?"
@@ -40,7 +40,7 @@ timeout -k 5 120 scp -q "$VM:$VMDIR/$name.log" "$VM:$VMDIR/$name.log.err" "$OUT/
 timeout -k 5 60 scp -q "$VM:$GAME/mech3.out" "$OUT/$name.mech3.out" || true
 timeout -k 5 60 scp -q "$VM:$GAME/mech3.err" "$OUT/$name.mech3.err" || true
 for s in $sends; do   # a script's shots land beside it
-  for f in $(awk '$2 == "shot" { print $3 }' "$s"); do timeout -k 5 120 scp -q "$VM:$VMDIR/$f" "$OUT/" || echo "[vm.sh] no $f"; done
+  for f in $(awk '$2 == "shot" || $2 == "screen" { print $3 }' "$s"); do timeout -k 5 120 scp -q "$VM:$VMDIR/$f" "$OUT/" || echo "[vm.sh] no $f"; done
 done
 for a in "$@"; do
   case $a in *.bmp|*.wav) timeout -k 5 120 scp -q "$VM:$VMDIR/$a" "$OUT/" || echo "[vm.sh] no $a" ;; esac
