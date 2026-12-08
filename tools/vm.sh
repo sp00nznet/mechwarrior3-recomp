@@ -10,7 +10,7 @@
 set -e
 name=$1 secs=$2; shift 2
 NETLAB=${NETLAB:-/f/projects/tools/recomp-netlab}
-VM=${VM:-Admin@192.168.100.204}
+VM=${VM:?set VM to the test VM, as user@host}
 BOX=${BOX:-testbox3}
 VMDIR=${VMDIR:-C:/netlab/mw3-run}
 GAME=${GAME:-C:/netlab/mw3game}
